@@ -15,6 +15,7 @@ public:
  U8G2_SH1106_128X64_NONAME_F_HW_I2C(int,int,int,int) {}
  void setI2CAddress(int) {}
  void setBusClock(uint32_t) {}
+ void setContrast(uint8_t) {}
  bool begin() { return displayOK; }
  void clearBuffer() { std::memset(buffer_,0,sizeof(buffer_)); }
  uint8_t* getBufferPtr() { return buffer_; }

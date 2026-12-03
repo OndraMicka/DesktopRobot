@@ -1,5 +1,21 @@
 #include "BehaviourProgram.h"
 
+namespace {
+RobotState scheduledStateFor(uint32_t second) {
+    return second < 7 * 3600 || second >= 21 * 3600 + 1800 ? RobotState::SLEEP
+        : second >= 21 * 3600 ? RobotState::TIRED : RobotState::IDLE;
+}
+bool isEarlyMorning(LocalTime local) {
+    return local.valid && local.second >= 3 * 3600 && local.second < 7 * 3600;
+}
+uint8_t stateRank(RobotState state) {
+    return state == RobotState::IDLE ? 0 : state == RobotState::TIRED ? 1 : 2;
+}
+RobotState deeperState(RobotState a, RobotState b) {
+    return stateRank(a) >= stateRank(b) ? a : b;
+}
+}
+
 BehaviourProgram::BehaviourProgram(AnimationOutput& output, BehaviourConfig config, Random random, void* context)
     : output_(output), config_(config), random_(random), randomContext_(context) { rng_ = config.randomSeed ? config.randomSeed : 1; }
 
@@ -82,7 +98,7 @@ void BehaviourProgram::setState(RobotState target) {
         sequenceCount_ = 0; output_.showErrorFace(); return;
     }
     if (target == state_) return;
-    held_ = false; temporary_ = Temporary::None;
+    held_ = false; temporary_ = Temporary::None; sleepFloor_ = RobotState::IDLE;
     transition(target, Mode::Transition);
 }
 void BehaviourProgram::preview(AnimationId id) {
@@ -90,7 +106,7 @@ void BehaviourProgram::preview(AnimationId id) {
     for (const auto& definition : desktoprobot::getAnimationTestDefinitions()) {
         if (definition.id == id && definition.transition) {
             state_ = static_cast<RobotState>(definition.targetState);
-            temporary_ = Temporary::None; held_ = false;
+            temporary_ = Temporary::None; sleepFloor_ = RobotState::IDLE; held_ = false;
             start(Mode::Transition, &id, 1);
             return;
         }
@@ -104,10 +120,14 @@ void BehaviourProgram::checkSchedule() {
     // Midnight is not a schedule boundary; the last boundary is previous bedtime.
     const int64_t boundary = phase < 0 ? (local_.day-1)*3+2 : local_.day*3+phase;
     if (scheduleKnown_ && boundary == scheduleBoundary_) return;
-    const bool morning = phase == 0 && (scheduleKnown_ || state_ != RobotState::IDLE);
+    const bool wasKnown = scheduleKnown_;
+    const bool morning = phase == 0 && (wasKnown || state_ != RobotState::IDLE);
     scheduleKnown_ = true; scheduleBoundary_ = boundary;
-    temporary_ = Temporary::None; held_ = false;
-    const auto target = phase == 0 ? RobotState::IDLE : phase == 1 ? RobotState::TIRED : RobotState::SLEEP;
+    const bool shakingWake = (mode_ == Mode::Shake || mode_ == Mode::Dizzy || mode_ == Mode::ShakeAngry)
+        && (state_ != RobotState::IDLE || temporary_ != Temporary::None);
+    if (wasKnown && phase != 0 && (temporary_ != Temporary::None || shakingWake)) return;
+    temporary_ = Temporary::None; sleepFloor_ = RobotState::IDLE; held_ = false;
+    const auto target = scheduledStateFor(sec);
     if (target != state_ || mode_ != Mode::Base || morning)
         transition(target, Mode::Schedule, morning);
 }
@@ -149,12 +169,18 @@ void BehaviourProgram::handleEvent(InputEvent event) {
     else ids[count++] = AnimationId::Angry;
     if (origin == RobotState::SLEEP) {
         returnState_ = RobotState::TIRED;
-        temporary_ = local_.valid && local_.second < 7*3600 ? Temporary::Early : Temporary::TiredThenSleep;
+        sleepFloor_ = RobotState::SLEEP;
+        temporary_ = isEarlyMorning(local_) ? Temporary::Early : Temporary::TiredThenSleep;
+        temporaryStart_ = now_;
     } else if (origin == RobotState::TIRED) {
         if (temporary_ != Temporary::Early) {
             returnState_ = RobotState::IDLE;
+            sleepFloor_ = deeperState(sleepFloor_, RobotState::TIRED);
             temporary_ = Temporary::IdleThenTired;
+            temporaryStart_ = now_;
         }
+    } else if (temporary_ == Temporary::IdleThenTired) {
+        temporaryStart_ = now_;
     }
     stopSound();
     if (origin!=RobotState::IDLE && (!held_ || wasOpening)) {
@@ -168,7 +194,7 @@ void BehaviourProgram::handleEvent(InputEvent event) {
 void BehaviourProgram::finishReaction() {
     stopSound();
     if (temporary_ == Temporary::Early) returnState_ = RobotState::TIRED;
-    if (state_ != returnState_) temporaryStart_ = now_;
+    if (temporary_ != Temporary::None && temporary_ != Temporary::Early) temporaryStart_ = now_;
     state_ = returnState_;
     if (state_ == RobotState::TIRED) {
         mode_ = Mode::TouchReturn; sequenceCount_ = 0; quickWake_ = false;
@@ -233,10 +259,13 @@ void BehaviourProgram::update(uint32_t now, LocalTime local) {
             return;
         }
         if (mode_ == Mode::ShakeAngry) {
-            // A complete shake reaction wakes the robot into IDLE. Do not
-            // start the temporary nap timer used by ordinary touch reactions.
+            // Shake wakes directly into IDLE and uses the same temporary return timers as touch.
+            if (state_ != RobotState::IDLE || temporary_ != Temporary::None) {
+                sleepFloor_ = deeperState(sleepFloor_, state_);
+                temporary_ = Temporary::IdleThenTired;
+                temporaryStart_ = now_;
+            }
             state_ = RobotState::IDLE;
-            temporary_ = Temporary::None;
             base();
             return;
         }
@@ -255,10 +284,26 @@ void BehaviourProgram::update(uint32_t now, LocalTime local) {
         }
     }
     if (temporary_ != Temporary::None && temporary_ != Temporary::Early && now_-temporaryStart_ >= config_.temporaryMs) {
-        const bool toTired = temporary_ == Temporary::IdleThenTired;
-        temporary_ = toTired ? Temporary::TiredThenSleep : Temporary::None;
-        temporaryStart_ = now_;
-        transition(toTired ? RobotState::TIRED : RobotState::SLEEP, Mode::Transition);
+        if (temporary_ == Temporary::IdleThenTired) {
+            const RobotState desired = local_.valid
+                ? deeperState(scheduledStateFor(local_.second), sleepFloor_)
+                : sleepFloor_;
+            if (isEarlyMorning(local_)) {
+                temporary_ = Temporary::Early;
+                sleepFloor_ = RobotState::SLEEP;
+            } else if (desired == RobotState::SLEEP) {
+                temporary_ = Temporary::TiredThenSleep;
+                temporaryStart_ = now_;
+            } else {
+                temporary_ = Temporary::None;
+                sleepFloor_ = RobotState::IDLE;
+            }
+            transition(RobotState::TIRED, Mode::Transition);
+            return;
+        }
+        temporary_ = Temporary::None;
+        sleepFloor_ = RobotState::IDLE;
+        transition(RobotState::SLEEP, Mode::Transition);
         return;
     }
     if (!spontaneous_ || touchPending_) return;
@@ -282,22 +327,21 @@ void BehaviourProgram::update(uint32_t now, LocalTime local) {
 void BehaviourProgram::requestState(RobotState target, bool morning) {
     if (state_ == RobotState::ERROR || mode_ == Mode::Schedule) return;
     if (target == state_ && mode_ == Mode::Base && !morning) return;
-    held_ = false; temporary_ = Temporary::None;
+    held_ = false; temporary_ = Temporary::None; sleepFloor_ = RobotState::IDLE;
     transition(target, Mode::Transition, morning && target == RobotState::IDLE);
 }
 void BehaviourProgram::changeTime(uint32_t now, LocalTime local, bool restoreSchedule) {
     if (state_ == RobotState::ERROR) return;
     now_ = now; local_ = local;
     if (restoreSchedule) {
-        temporary_ = Temporary::None; held_ = false;
+        temporary_ = Temporary::None; sleepFloor_ = RobotState::IDLE; held_ = false;
         if (!local.valid) {
             scheduleKnown_ = false;
             if (state_ != RobotState::IDLE) transition(RobotState::IDLE, Mode::Transition);
             else base();
             return;
         }
-        const auto target = local.second < 25200 || local.second >= 77400 ? RobotState::SLEEP
-            : local.second >= 75600 ? RobotState::TIRED : RobotState::IDLE;
+        const auto target = scheduledStateFor(local.second);
         if (!(mode_ == Mode::Schedule && target == state_)) scheduleKnown_ = false;
     }
     checkSchedule();

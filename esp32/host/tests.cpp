@@ -246,12 +246,15 @@ int main() {
       BehaviourProgram brain(out,c); brain.begin(); brain.update(100); assert(out.last()==AnimationId::Blink);
       brain.setTouchPending(true); brain.update(101); assert(!brain.busy());
       brain.update(100000); assert(!brain.busy() && out.history.size()==1); }
-    // Early waking cannot expire back to sleep before 07:00.
+    // Early waking applies only from 03:00 to 07:00 and cannot expire back to sleep before 07:00.
+    { FakeOutput out; BehaviourProgram brain(out); brain.enableSpontaneous(false); uint32_t t=0;
+      brain.begin(t,clockAt(2,30)); complete(brain,out,t,clockAt(2,30)); brain.handleEvent(InputEvent::TAP); complete(brain,out,t,clockAt(2,30));
+      assert(brain.state()==RobotState::TIRED); brain.update(t+300000,clockAt(2,35)); assert(brain.state()==RobotState::SLEEP); }
     { FakeOutput out; BehaviourProgram brain(out); brain.enableSpontaneous(false); uint32_t t=0;
       brain.begin(t,clockAt(6)); complete(brain,out,t,clockAt(6)); brain.handleEvent(InputEvent::TAP); complete(brain,out,t,clockAt(6));
       assert(brain.state()==RobotState::TIRED); brain.update(t+600000,clockAt(6,10)); assert(brain.state()==RobotState::TIRED);
       brain.update(t+3600000,clockAt(7)); assert(brain.state()==RobotState::IDLE && out.last()==AnimationId::TiredToIdle); }
-    // TAP and HOLD use the same temporary waking timers.
+    // TAP and HOLD return to TIRED at 21:10 without sleeping early, and continue to SLEEP after 21:30.
     for(auto event:{InputEvent::TAP,InputEvent::HOLD}) {
     { FakeOutput out; BehaviourProgram brain(out); brain.enableSpontaneous(false); uint32_t t=0;
       brain.begin(t,clockAt(22)); complete(brain,out,t,clockAt(22)); brain.handleEvent(event);
@@ -259,26 +262,85 @@ int main() {
       complete(brain,out,t,clockAt(22)); assert(brain.state()==RobotState::TIRED);
       brain.update(t+300000,clockAt(22,5)); assert(brain.state()==RobotState::SLEEP); }
     { FakeOutput out; BehaviourProgram brain(out); brain.enableSpontaneous(false); uint32_t t=0;
-      brain.begin(t,clockAt(21,5)); complete(brain,out,t,clockAt(21,5)); brain.handleEvent(event);
+      brain.begin(t,clockAt(21,10)); complete(brain,out,t,clockAt(21,10)); brain.handleEvent(event);
       if(event==InputEvent::HOLD) brain.handleEvent(InputEvent::RELEASE);
-      complete(brain,out,t,clockAt(21,5)); assert(brain.state()==RobotState::IDLE);
-      brain.update(t+300000,clockAt(21,10)); assert(brain.state()==RobotState::TIRED);
-      t+=300000; complete(brain,out,t,clockAt(21,10)); brain.update(t+300000,clockAt(21,15)); assert(brain.state()==RobotState::SLEEP); }
+      complete(brain,out,t,clockAt(21,10)); assert(brain.state()==RobotState::IDLE);
+      brain.update(t+300000,clockAt(21,15)); assert(brain.state()==RobotState::TIRED);
+      t+=300000; complete(brain,out,t,clockAt(21,15));
+      brain.update(t+300000,clockAt(21,20)); assert(brain.state()==RobotState::TIRED);
+      assert(std::strcmp(brain.temporaryName(),"NONE")==0);
+      brain.update(t+900000,clockAt(21,30)); assert(brain.state()==RobotState::SLEEP); }
+    { FakeOutput out; BehaviourProgram brain(out); brain.enableSpontaneous(false); uint32_t t=0;
+      brain.begin(t,clockAt(21,27)); complete(brain,out,t,clockAt(21,27)); brain.handleEvent(event);
+      if(event==InputEvent::HOLD) brain.handleEvent(InputEvent::RELEASE);
+      complete(brain,out,t,clockAt(21,27)); assert(brain.state()==RobotState::IDLE);
+      brain.update(t+180000,clockAt(21,30)); assert(brain.state()==RobotState::IDLE);
+      brain.update(t+300000,clockAt(21,32)); assert(brain.state()==RobotState::TIRED);
+      t+=300000; complete(brain,out,t,clockAt(21,32));
+      brain.update(t+300000,clockAt(21,37)); assert(brain.state()==RobotState::SLEEP); }
     }
     // Schedule overrides a held interaction; subsequent release cannot restore its old state.
     { FakeOutput out; BehaviourProgram brain(out); uint32_t t=0; brain.begin(t,clockAt(20,59)); brain.handleEvent(InputEvent::HOLD);
       brain.update(++t,clockAt(21)); assert(out.last()==AnimationId::IdleToTired);
       auto size=out.history.size(); brain.handleEvent(InputEvent::TAP); assert(out.history.size()==size);
       brain.handleEvent(InputEvent::RELEASE); complete(brain,out,t,clockAt(21)); assert(brain.state()==RobotState::TIRED); }
-    // Shake lifecycle wakes from sleep after recovery, and preserves the ERROR latch.
-    { FakeOutput out; BehaviourProgram brain(out); uint32_t t=0; brain.begin(); brain.setState(RobotState::SLEEP); complete(brain,out,t);
+    // Shake wakes straight into IDLE with temporary return timers, respects 03:00-07:00 early window, and preserves ERROR.
+    { FakeOutput out; BehaviourProgram brain(out); brain.enableSpontaneous(false); uint32_t t=0;
+      brain.begin(); brain.setState(RobotState::SLEEP); complete(brain,out,t);
       brain.handleEvent(InputEvent::SHAKE_START); assert(out.last()==AnimationId::Shaking);
       brain.handleEvent(InputEvent::SHAKE_END); assert(out.recoveries==1);
       brain.handleEvent(InputEvent::SHAKE_START); assert(out.last()==AnimationId::Shaking);
       brain.handleEvent(InputEvent::SHAKE_END); complete(brain,out,t); assert(brain.state()==RobotState::IDLE);
-      assert(std::strcmp(brain.temporaryName(),"NONE")==0);
+      assert(std::strcmp(brain.temporaryName(),"IDLE_THEN_TIRED")==0);
+      brain.update(t+300000); assert(brain.state()==RobotState::TIRED);
+      t+=300000; complete(brain,out,t); brain.update(t+300000); assert(brain.state()==RobotState::SLEEP);
       brain.setState(RobotState::ERROR); auto count=out.history.size(); brain.handleEvent(InputEvent::HOLD); brain.handleEvent(InputEvent::SHAKE_START);
       brain.setState(RobotState::IDLE); brain.update(999999,clockAt(7)); assert(out.error && brain.state()==RobotState::ERROR && out.history.size()==count); }
+    // Shake schedule behavior: 21:10 stays TIRED, 21:27 finishes to SLEEP, 02:30 sleeps again, 03:30 stays TIRED until 07:00.
+    { FakeOutput out; BehaviourProgram brain(out); brain.enableSpontaneous(false); uint32_t t=0;
+      brain.begin(t,clockAt(21,10)); complete(brain,out,t,clockAt(21,10));
+      brain.handleEvent(InputEvent::SHAKE_START); brain.handleEvent(InputEvent::SHAKE_END); complete(brain,out,t,clockAt(21,10));
+      assert(brain.state()==RobotState::IDLE);
+      brain.update(t+300000,clockAt(21,15)); assert(brain.state()==RobotState::TIRED);
+      t+=300000; complete(brain,out,t,clockAt(21,15));
+      brain.update(t+300000,clockAt(21,20)); assert(brain.state()==RobotState::TIRED); }
+    { FakeOutput out; BehaviourProgram brain(out); brain.enableSpontaneous(false); uint32_t t=0;
+      brain.begin(t,clockAt(21,27)); complete(brain,out,t,clockAt(21,27));
+      brain.handleEvent(InputEvent::SHAKE_START); brain.handleEvent(InputEvent::SHAKE_END); complete(brain,out,t,clockAt(21,27));
+      assert(brain.state()==RobotState::IDLE);
+      brain.update(t+180000,clockAt(21,30)); assert(brain.state()==RobotState::IDLE);
+      brain.update(t+300000,clockAt(21,32)); assert(brain.state()==RobotState::TIRED);
+      t+=300000; complete(brain,out,t,clockAt(21,32));
+      brain.update(t+300000,clockAt(21,37)); assert(brain.state()==RobotState::SLEEP); }
+    { FakeOutput out; BehaviourProgram brain(out); brain.enableSpontaneous(false); uint32_t t=0;
+      brain.begin(t,clockAt(2,30)); complete(brain,out,t,clockAt(2,30));
+      brain.handleEvent(InputEvent::SHAKE_START); brain.handleEvent(InputEvent::SHAKE_END); complete(brain,out,t,clockAt(2,30));
+      assert(brain.state()==RobotState::IDLE);
+      brain.update(t+300000,clockAt(2,35)); assert(brain.state()==RobotState::TIRED);
+      t+=300000; complete(brain,out,t,clockAt(2,35));
+      brain.update(t+300000,clockAt(2,40)); assert(brain.state()==RobotState::SLEEP); }
+    { FakeOutput out; BehaviourProgram brain(out); brain.enableSpontaneous(false); uint32_t t=0;
+      brain.begin(t,clockAt(3,30)); complete(brain,out,t,clockAt(3,30));
+      brain.handleEvent(InputEvent::SHAKE_START); brain.handleEvent(InputEvent::SHAKE_END); complete(brain,out,t,clockAt(3,30));
+      assert(brain.state()==RobotState::IDLE);
+      brain.update(t+300000,clockAt(3,35)); assert(brain.state()==RobotState::TIRED);
+      t+=300000; complete(brain,out,t,clockAt(3,35));
+      brain.update(t+600000,clockAt(3,45)); assert(brain.state()==RobotState::TIRED);
+      brain.update(t+12600000,clockAt(7)); assert(brain.state()==RobotState::IDLE && out.last()==AnimationId::TiredToIdle); }
+    // Repeated TAP, HOLD, and SHAKE reset the 5-minute temporary wake countdown from zero.
+    for(auto event:{InputEvent::TAP,InputEvent::HOLD,InputEvent::SHAKE_START}) {
+      FakeOutput out; BehaviourProgram brain(out); brain.enableSpontaneous(false); uint32_t t=0;
+      brain.begin(t,clockAt(22)); complete(brain,out,t,clockAt(22));
+      brain.handleEvent(InputEvent::SHAKE_START); brain.handleEvent(InputEvent::SHAKE_END); complete(brain,out,t,clockAt(22));
+      assert(brain.state()==RobotState::IDLE);
+      t+=240000; brain.update(t,clockAt(22,4)); assert(brain.state()==RobotState::IDLE);
+      brain.handleEvent(event);
+      if(event==InputEvent::HOLD) { t+=5000; brain.update(t,clockAt(22,4)); brain.handleEvent(InputEvent::RELEASE); }
+      else if(event==InputEvent::SHAKE_START) { t+=1000; brain.update(t,clockAt(22,4)); brain.handleEvent(InputEvent::SHAKE_END); }
+      complete(brain,out,t,clockAt(22,4)); assert(brain.state()==RobotState::IDLE);
+      brain.update(t+299999,clockAt(22,8)); assert(brain.state()==RobotState::IDLE);
+      brain.update(t+300000,clockAt(22,9)); assert(brain.state()==RobotState::TIRED);
+    }
     // Deterministic activities, independent blink timer, no repeats and no interference with HOLD.
     { FakeOutput out; BehaviourConfig c; c.spontaneousGapMinMs=c.spontaneousGapMaxMs=0; c.randomSeed=19; c.activityMinMs[0]=c.activityMaxMs[0]=10000;
       c.blinkMinMs[0]=c.blinkMaxMs[0]=1000; c.quietWeight=0;

@@ -111,6 +111,7 @@ private:
     LocalTime local_{};
     RobotState state_ = RobotState::IDLE, returnState_ = RobotState::IDLE;
     RobotState reactionSource_ = RobotState::IDLE;
+    RobotState sleepFloor_ = RobotState::IDLE;
     Mode mode_ = Mode::Base;
     Temporary temporary_ = Temporary::None;
     uint32_t temporaryStart_ = 0, activityStart_ = 0, activityDelay_ = 0, blinkStart_ = 0, blinkDelay_ = 0;

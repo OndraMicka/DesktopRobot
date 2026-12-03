@@ -101,22 +101,29 @@ as soon as a transition starts.
 
 TAP: IDLE -> Angry; TIRED -> TiredToIdle -> Angry -> temporary IDLE;
 SLEEP -> SleepToTired -> Angry -> temporary TIRED. Temporary IDLE expires after
-five minutes into TIRED, followed by SLEEP after another five. Night wake-ups
-return to SLEEP after five minutes. Wake-ups before 07:00 remain TIRED until the
-morning boundary. Timers begin after the completed reaction/release.
+five minutes into TIRED, followed by SLEEP after another five when the current
+schedule or pre-wake state calls for sleep (so waking during the 21:00-21:30
+TIRED window returns to TIRED without jumping to SLEEP early, unless 21:30
+passes before the timer expires). Night wake-ups return to SLEEP after five
+minutes. Wake-ups between 03:00 and 07:00 remain TIRED until the morning
+boundary. Timers reset to five minutes on each completed interaction (TAP, HOLD
+release, or shake recovery).
 
 HOLD: LookUp -> Smile, preceded by SleepToTired when sleeping. The existing
 smiling frame is held until RELEASE, without replaying the animation. Release
 restores IDLE/TIRED or leaves a woken sleeper TIRED under the temporary rules.
 An early release cancels the friendly sequence and restores its return state.
 
-Priority: latched ERROR, then scheduled transitions, then shake/recovery and user
+Priority: latched ERROR, then scheduled transitions (deferring evening/night
+boundaries while a temporary wake is active), then shake/recovery and user
 interactions, required transitions, then spontaneous activity and blinking by their deadlines. A scheduled
 boundary cancels the old interaction/sequence and its temporary return target;
 release cannot restore the obsolete state. Scheduled sequences cannot be
 interrupted by input. Duplicate SHAKE_START does not restart SHAKING; SHAKE_END
 uses the exact current frame for DIZZY, which a fresh SHAKE_START can interrupt.
-Shaking preserves the permanent state. The MPU6050 driver emits physical shake
+After DIZZY and Angry, shaking wakes directly into IDLE under the same
+five-minute temporary return rules as touch (so waking from SLEEP goes IDLE ->
+TIRED -> SLEEP, or stays TIRED until 07:00 during 03:00-07:00). The MPU6050 driver emits physical shake
 events; the simulator can inject equivalent events through the shared behavior.
 
 `BehaviourConfig` contains per-state decision intervals, blink intervals,

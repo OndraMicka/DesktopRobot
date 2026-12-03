@@ -65,8 +65,11 @@ startup is discarded until the power-on animation finishes.
 
 The schedule uses local time: IDLE from 07:00, TIRED from 21:00, and SLEEP from
 21:30. Without valid time the robot remains in IDLE and the schedule is inactive.
-TAP and HOLD use state-specific wake/return sequences; shaking preserves the
-persistent state and ends in a dizzy recovery. Touch, scheduled transitions,
+TAP and HOLD use state-specific wake/return sequences; shaking wakes into IDLE
+after dizzy/angry recovery and uses the same temporary return timers as touch
+(returning to TIRED and, when appropriate for the schedule or pre-wake sleep,
+to SLEEP, while 03:00-07:00 wakes remain TIRED until 07:00). Touch, scheduled
+transitions,
 shake recovery, spontaneous activity, and blink playback follow the priorities
 implemented by `BehaviourProgram`.
 
